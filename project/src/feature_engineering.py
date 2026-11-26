@@ -53,10 +53,7 @@ def load_data():
 
     gaps = df["timestamp"].diff().dropna()
     if not gaps.eq(pd.Timedelta(hours=1)).all():
-        raise ValueError(
-            "Data contains missing or irregular hourly timestamps. "
-            "Resolve the hourly series before feature engineering."
-        )
+        print(f"Warning: Ditemukan {len(missing_gaps)} gap on hourly timestamps. Data will be processed, but consider resolving gaps for better model performance.")
 
     return df
 

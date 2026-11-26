@@ -278,17 +278,52 @@ docker compose up -d
 The services are available at:
 
 - MLflow UI: <http://localhost:5000>
-- API health check: <http://localhost:8000/health>
-- Interactive API documentation: <http://localhost:8000/docs>
+- API: the host port mapped to container port `8000` (see below)
 
-Request predictions with:
+The API container port is published without a fixed host port, so Docker
+assigns an available host port to each replica. Find the assigned port(s) with:
 
 ```bash
-curl -X POST http://localhost:8000/predict
+docker compose ps api
 ```
 
-Stop the services with `Ctrl+C`, or run the following command from another
-terminal:
+Set `HOST_PORT` to one of the mapped host ports shown above, then check the
+service or request predictions:
+
+```bash
+HOST_PORT=32768 # replace with a port shown by docker compose ps api
+curl "http://localhost:${HOST_PORT}/health"
+curl -X POST "http://localhost:${HOST_PORT}/predict"
+```
+
+Open `http://localhost:<HOST_PORT>/docs` (replace the placeholder with the
+same host port) for the interactive API documentation.
+
+The `/predict` endpoint takes no request body. It returns predictions for the
+latest available timestamp across the configured horizons.
+
+### Scale API Replicas
+
+The Compose configuration starts three API replicas by default. Change the
+replica count with `--scale`:
+
+```bash
+docker compose up -d --scale api=5
+```
+
+Replace `5` with the desired number of API containers. To return to the
+configured default of three:
+
+```bash
+docker compose up -d --scale api=3
+```
+
+Run `docker compose ps api` again to see the host port assigned to each
+replica. With the current Compose configuration, each replica has its own
+published host port; Compose does not provide a single stable load-balanced
+host endpoint for these ports.
+
+Stop the services with:
 
 ```bash
 docker compose down

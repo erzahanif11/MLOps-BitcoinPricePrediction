@@ -53,7 +53,7 @@ def load_data():
 
     gaps = df["timestamp"].diff().dropna()
     if not gaps.eq(pd.Timedelta(hours=1)).all():
-        print(f"Warning: Ditemukan {len(missing_gaps)} gap on hourly timestamps. Data will be processed, but consider resolving gaps for better model performance.")
+        print(f"Warning: Found gap on hourly timestamps. Data will be processed")
 
     return df
 

@@ -60,6 +60,8 @@ services:
       MLFLOW_TRACKING_URI: http://mlflow:5000
     ports:
       - "8000"
+    volumes:
+      - ./project/data/processed:/app/project/data/processed:ro
     depends_on:
       - mlflow
 

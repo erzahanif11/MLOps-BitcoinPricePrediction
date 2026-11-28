@@ -130,11 +130,18 @@ def promote_challenger(client, challenger_run):
     except Exception:
         client.create_registered_model(MODEL_NAME)
 
-    version = client.get_latest_versions(
+    model_uri = f"runs:/{challenger_run.info.run_id}/model"
+
+    version = mlflow.register_model(
+        model_uri=model_uri,
+        name=MODEL_NAME
+    )
+
+    client.transition_model_version_stage(
         name=MODEL_NAME, 
         version=version.version, 
         stages=["Staging"], 
-        archived_existing_versions=True
+        archive_existing_versions=True
     )
 
     print(f"Promoting model version {version.version} to Staging.")

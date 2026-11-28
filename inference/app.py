@@ -4,9 +4,11 @@ from contextlib import asynccontextmanager
 
 import mlflow
 import pandas as pd
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 import yaml
+import time
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import BaseModel
 
 PARENT_DIR = Path(__file__).resolve().parents[1]
@@ -56,6 +58,57 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+REQUEST_COUNT = Counter(
+    "http_requests",
+    "Total HTTP requests",
+    ["method", "endpoint", "status"],
+)
+
+REQUEST_LATENCY = Histogram(
+    "http_request_duration_seconds",
+    "HTTP request latency in seconds",
+    ["method", "endpoint"],
+)
+
+PREDICTED_PRICE = Gauge(
+    "bitcoin_predicted_price",
+    "Most recently predicted Bitcoin price by horizon",
+    ["horizon"],
+)
+
+@app.middleware("http")
+async def observe_http_requests(request: Request, call_next):
+    start_time = time.perf_counter()
+    status = "500"
+
+    try:
+        response = await call_next(request)
+        status = str(response.status_code)
+        return response
+    finally:
+        route = request.scope.get("route")
+        endpoint = getattr(route, "path", "unmatched")
+
+        if endpoint != "/metrics":
+            REQUEST_COUNT.labels(
+                method=request.method,
+                endpoint=endpoint,
+                status=status,
+            ).inc()
+
+            REQUEST_LATENCY.labels(
+                method=request.method,
+                endpoint=endpoint,
+            ).observe(time.perf_counter() - start_time)
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics():
+    return Response(
+        content=generate_latest(),
+        media_type=CONTENT_TYPE_LATEST,
+    )
+
 @app.get("/health")
 def health():
     return {
@@ -102,6 +155,8 @@ def predict():
         predictions = model.predict(latest_df[feature_columns])
 
         latest_df["predicted_price"] = predictions
+        for _, row in latest_df.iterrows():
+            PREDICTED_PRICE.labels(horizon=str(row["horizon"])).set(float(row["predicted_price"]))
 
         return {
             "model_uri": model_uri,

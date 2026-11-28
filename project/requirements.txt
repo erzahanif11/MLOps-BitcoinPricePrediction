@@ -2,7 +2,7 @@ requests
 pandas
 dvc
 dvc-s3
-mlflow
+mlflow==3.17.0
 numpy
 scikit-learn
 pytest

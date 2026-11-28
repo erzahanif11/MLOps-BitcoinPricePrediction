@@ -8,3 +8,4 @@ rich==15.0.0
 fastapi
 uvicorn[standard]
 PyYAML
+prometheus-client

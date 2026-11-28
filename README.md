@@ -261,67 +261,141 @@ curl -X POST http://localhost:8000/predict
 Interactive API documentation is available at
 <http://localhost:8000/docs>.
 
-## Run MLflow and the Inference API with Docker Compose
+## Run MLflow, the Inference API, and Monitoring with Docker Compose
 
-The repository includes `docker-compose.yaml` to run the MLflow tracking
-server and the FastAPI inference service together. The services share the
-`bitcoin-network` Docker network, so the API reaches MLflow at
-`http://mlflow:5000`. MLflow metadata and artifacts are persisted locally in
-`mlflow.db` and `mlartifacts/`.
+The root `docker-compose.yaml` starts the MLflow tracking server, three
+replicas of the FastAPI inference service, Prometheus, and Grafana. The
+services share the `bitcoin-network` network. MLflow metadata and artifacts
+are persisted locally in `mlflow.db` and `mlartifacts/`, while Grafana data is
+stored in the `grafana-data` volume.
 
-From the repository root, start both services with:
+From the repository root, build and start the stack:
 
 ```bash
-docker compose up -d
+docker compose up -d --build --scale api=3
+docker compose ps
 ```
 
 The services are available at:
 
 - MLflow UI: <http://localhost:5000>
-- API: the host port mapped to container port `8000` (see below)
+- Prometheus: <http://localhost:9090>
+- Grafana: <http://localhost:3000>
+- API: the host ports mapped to container port `8000` (see below)
 
-The API container port is published without a fixed host port, so Docker
-assigns an available host port to each replica. Find the assigned port(s) with:
+The API reads `project/data/processed` through a read-only bind mount. Updated
+processed CSV files on the host are visible to the containers without
+rebuilding the API image. The model itself is loaded from MLflow at API startup;
+restart the API replicas after changing the Production model version.
+
+The API port is published without a fixed host port, so Docker assigns a host
+port to each replica. Find the assigned ports with:
 
 ```bash
 docker compose ps api
 ```
 
-Set `HOST_PORT` to one of the mapped host ports shown above, then check the
-service or request predictions:
+Set `HOST_PORT` to one of those ports, then check the service or request
+predictions:
 
 ```bash
 HOST_PORT=32768 # replace with a port shown by docker compose ps api
 curl "http://localhost:${HOST_PORT}/health"
 curl -X POST "http://localhost:${HOST_PORT}/predict"
+curl "http://localhost:${HOST_PORT}/metrics"
 ```
 
-Open `http://localhost:<HOST_PORT>/docs` (replace the placeholder with the
-same host port) for the interactive API documentation.
+The `/predict` endpoint accepts no request body and returns predictions for the
+latest available timestamp across the configured horizons. It must be called
+with `POST`; Prometheus scrapes `/metrics` and does not invoke `/predict`.
 
-The `/predict` endpoint takes no request body. It returns predictions for the
-latest available timestamp across the configured horizons.
+### Prometheus Scraping
 
-### Scale API Replicas
+Prometheus loads `monitoring/prometheus.yml`, which scrapes the API's
+`/metrics` endpoint every 15 seconds and discovers API replicas through the
+Compose service DNS name. Check target health at
+<http://localhost:9090/targets>; the `model-api` targets should be `UP`.
 
-The Compose configuration starts three API replicas by default. Change the
-replica count with `--scale`:
+Useful Prometheus queries include:
+
+```promql
+up{job="model-api"}
+```
+
+```promql
+sum by (instance) (
+  rate(http_requests_total{job="model-api", endpoint="/predict"}[1m])
+)
+```
+
+```promql
+histogram_quantile(
+  0.95,
+  sum by (le, instance) (
+    rate(http_request_duration_seconds_bucket{job="model-api", endpoint="/predict"}[5m])
+  )
+)
+```
+
+Prometheus scrapes every 15 seconds to capture operational changes such as
+request throughput and latency. Prediction and model-quality gauges remain
+unchanged between updates; scraping does not cause a prediction or a model
+evaluation.
+
+### Grafana Dashboard
+
+Open Grafana at <http://localhost:3000>. On first login, use the Grafana
+default credentials (`admin` / `admin`) and change the password if prompted.
+Add a Prometheus data source with the URL `http://prometheus:9090`, then create
+a dashboard with panels such as:
+
+| Panel | Prometheus query | Meaning |
+|---|---|---|
+| Prediction throughput | `sum by (instance) (rate(http_requests_total{job="model-api", endpoint="/predict"}[1m]))` | Prediction requests per second |
+| Prediction p95 latency | `histogram_quantile(0.95, sum by (le, instance) (rate(http_request_duration_seconds_bucket{job="model-api", endpoint="/predict"}[5m])))` | 95th-percentile request duration |
+| API process CPU | `100 * rate(process_cpu_seconds_total{job="model-api"}[1m])` | Python process CPU, expressed as percent of one CPU core |
+| API process memory | `process_resident_memory_bytes{job="model-api"}` | Python process resident memory |
+| Predicted price | `bitcoin_predicted_price{job="model-api"}` | Latest prediction, labeled by horizon |
+| Rolling RMSE | `max by (horizon) (bitcoin_model_rmse_rolling{job="model-api"})` | Recent model error for each forecast horizon |
+| Baseline RMSE | `max by (horizon) (bitcoin_model_rmse_baseline{job="model-api"})` | MLflow test-set RMSE for comparison |
+| Feature PSI | `max by (feature) (bitcoin_feature_psi{job="model-api"})` | Input-feature distribution shift from the training baseline |
+
+Set the dashboard time range to a relative range such as **Last 1 hour** and
+choose an auto-refresh interval such as **15s**. A flat prediction or
+evaluation line between updates is expected. CPU and memory above describe the
+Python API process, not total container usage.
+
+The API recalculates rolling model-quality metrics hourly using up to the
+latest seven days of labeled evaluation data. RMSE and MAE are calculated per
+horizon; evaluation requires the actual target to be available. The latest
+forecast rows therefore cannot contribute to RMSE until their target horizons
+have matured. PSI compares recent feature distributions with the training
+baseline. Common PSI values such as 0.1 and 0.25 are heuristics, not universal
+decision boundaries.
+
+As an initial manual review rule, investigate model decay when rolling RMSE
+is at least 1.2 times its corresponding MLflow baseline for three consecutive
+evaluations and there are enough labeled samples. PSI can provide supporting
+evidence of feature drift, but PSI alone does not establish that model accuracy
+has declined. These metrics do not automatically trigger GitHub Actions.
+
+Prometheus currently has no persistent TSDB volume configured, so its
+time-series history may be lost when its container is recreated. Grafana
+dashboard data is persisted in `grafana-data`.
+
+### Scale and Load-Test API Replicas
+
+To explicitly run three API replicas:
 
 ```bash
-docker compose up -d --scale api=5
+docker compose up -d --build --scale api=3
 ```
 
-Replace `5` with the desired number of API containers. To return to the
-configured default of three:
-
-```bash
-docker compose up -d --scale api=3
-```
-
-Run `docker compose ps api` again to see the host port assigned to each
-replica. With the current Compose configuration, each replica has its own
-published host port; Compose does not provide a single stable load-balanced
-host endpoint for these ports.
+Each replica has its own dynamically assigned host port; this Compose setup
+does not provide a single load-balanced host endpoint. For a scaling
+demonstration, use `docker compose ps api` to find mapped ports. Send requests
+to those ports and inspect throughput by `instance` in Grafana. To change the
+number of replicas, replace `3` with the desired count.
 
 Stop the services with:
 
@@ -332,7 +406,7 @@ docker compose down
 ## Build and Run the Docker Image
 
 The `inference/Dockerfile` packages the FastAPI inference service, its dependencies,
-the production model metadata, and the inference dataset into a Python 3.11
+the production model metadata, and the processed datasets into a Python 3.14
 image. Build the image from the repository root:
 
 ```bash
@@ -648,7 +722,9 @@ workspace/
  │   └── workflows/
  │       ├── bitcoin_pipeline.yml
  │       └── mlops-automation.yml
- ├── docker-compose.yaml      # MLflow and inference API services
+ ├── docker-compose.yaml      # MLflow, inference API, Prometheus, and Grafana
+ ├── monitoring/
+ │   └── prometheus.yml       # Prometheus scrape configuration
  ├── inference/
  │   ├── Dockerfile           # Docker image for the inference API
  │   ├── app.py               # FastAPI application
